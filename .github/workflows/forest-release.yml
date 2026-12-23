@@ -1,0 +1,70 @@
+name: Sign and publish forest update
+
+on:
+  push:
+    branches: [main]
+    paths: [forest-release-input.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forest-signed-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+      - name: Sign and verify release
+        env:
+          FOREST_SIGNING_KEY_PEM: ${{ secrets.FOREST_SIGNING_KEY_PEM }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const assert = require('node:assert/strict');
+          const expected = {"kty":"EC","x":"M8-dgRz9_ToQO6tJKIXosoM83_dZ33s0gyO7qVhHUko","y":"uKisj6eC9iTiLPH7yJBZctcpzVRksvm97gl6X-LxeyM","crv":"P-256"};
+          const content = fs.readFileSync('forest-release-input.json', 'utf8');
+          const payload = JSON.parse(content);
+          assert.equal(payload.format, 'masu-forest-signed-v1');
+          assert(Number.isSafeInteger(payload.build) && payload.build > 0);
+          assert(/^\d+\.\d{2}$/.test(payload.version));
+          for (const field of ['css', 'html', 'js']) assert.equal(typeof payload[field], 'string');
+          assert.deepEqual(Object.keys(payload).sort(), ['build','css','format','html','js','version']);
+          assert(payload.js.includes("const releaseVersion='" + payload.version + "'"));
+          const privateKey = crypto.createPrivateKey(process.env.FOREST_SIGNING_KEY_PEM);
+          const publicKey = crypto.createPublicKey(privateKey);
+          const actual = publicKey.export({format: 'jwk'});
+          for (const field of ['kty','crv','x','y']) assert.equal(actual[field], expected[field], 'Signing key mismatch');
+          const old = JSON.parse(fs.readFileSync('forest-update.json', 'utf8'));
+          const oldPayload = JSON.parse(old.content);
+          assert(payload.build >= oldPayload.build, 'Build must not decrease');
+          if (payload.build === oldPayload.build) {
+            assert.equal(content, old.content, 'Same build must have identical content');
+            assert(crypto.verify('sha256', Buffer.from(old.content), {key:publicKey,dsaEncoding:'ieee-p1363'}, Buffer.from(old.signature,'base64')), 'Existing signature is invalid');
+            console.log('Existing release verified: ' + payload.version);
+            process.exit(0);
+          }
+          const signature = crypto.sign('sha256', Buffer.from(content), {key:privateKey,dsaEncoding:'ieee-p1363'});
+          assert(crypto.verify('sha256', Buffer.from(content), {key:publicKey,dsaEncoding:'ieee-p1363'}, signature));
+          fs.writeFileSync('forest-update.json', JSON.stringify({content,signature:signature.toString('base64')}));
+          console.log('Release signed and verified: ' + payload.version);
+          NODE
+      - name: Publish signed update
+        run: |
+          if git diff --quiet -- forest-update.json; then
+            echo "No new release to publish"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- forest-update.json
+          git commit -m "Publish verified forest update"
+          git push origin HEAD:main
