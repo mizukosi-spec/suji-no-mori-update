@@ -3,7 +3,7 @@ name: Sign and publish forest update
 on:
   push:
     branches: [main]
-    paths: [forest-release-input.json]
+    paths: [forest-release-input.json, .github/workflows/forest-release.yml]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
           ref: main
       - name: Sign and verify release
         env:
-          FOREST_SIGNING_KEY_PEM: ${{ secrets.FOREST_SIGNING_KEY_PEM }}
+          FOREST_SIGNING_KEY_PEM: ${{ secrets.FOREST_SIGNING_KEY_V2 }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
